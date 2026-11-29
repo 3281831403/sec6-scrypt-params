@@ -28,13 +28,23 @@ def check_params(n, r, p, dk_len, maxmem=_MEM_DEFAULT):
     """Return True only for a parameter set inside every bound."""
     if not (_is_int(n) and _is_int(r) and _is_int(p) and _is_int(dk_len)):
         return False
-    if n < 1:
+    if not _is_int(maxmem) or maxmem < 0:
         return False
     if r < 1 or p < 1:
         return False
-    if r * p >= 2 ** 40:
+    if r * p >= _RP_MAX:
         return False
-    if dk_len < _DKLEN_MIN or dk_len > 2 ** 20:
+    # N must be a power of two greater than one.
+    if n <= 1 or (n & (n - 1)) != 0:
+        return False
+    # ROMix indexes blocks with 128*r/8-bit integers: N must stay strictly
+    # below 2 ** (128 * r // 8). Compare exponents to avoid building huge ints.
+    if n.bit_length() - 1 >= (128 * r) // 8:
+        return False
+    # The ROMix lookup table holds N blocks of 128*r bytes each.
+    if 128 * r * n > maxmem:
+        return False
+    if dk_len < _DKLEN_MIN or dk_len > _DKLEN_MAX:
         return False
     return True
 
@@ -95,7 +105,7 @@ def _blockmix(block, r):
             even.append(x)
         else:
             odd.append(x)
-    return b"".join(odd + even)
+    return b"".join(even + odd)
 
 
 def _romix(block, n, r):
@@ -104,7 +114,7 @@ def _romix(block, n, r):
     for _ in range(n):
         table.append(x)
         x = _blockmix(x, r)
-    for _ in range(n // 2):
+    for _ in range(n):
         index = int.from_bytes(x[(2 * r - 1) * 64:(2 * r - 1) * 64 + 8], "little") % n
         x = _blockmix(bytes(a ^ b for a, b in zip(x, table[index])), r)
     return x
@@ -115,7 +125,7 @@ def scrypt(password, salt, n=16384, r=8, p=1, dk_len=32, maxmem=_MEM_DEFAULT):
     if not isinstance(password, (bytes, bytearray)) or not isinstance(salt, (bytes, bytearray)):
         raise ValueError(_ERROR)
     raw_salt = bytes(salt)
-    if len(raw_salt) < 1 or len(raw_salt) > _SALT_MAX:
+    if len(raw_salt) < _SALT_MIN or len(raw_salt) > _SALT_MAX:
         raise ValueError(_ERROR)
     if not check_params(n, r, p, dk_len, maxmem):
         raise ValueError(_ERROR)
@@ -124,4 +134,4 @@ def scrypt(password, salt, n=16384, r=8, p=1, dk_len=32, maxmem=_MEM_DEFAULT):
     for index in range(p):
         chunk = blocks[index * 128 * r:(index + 1) * 128 * r]
         output += _romix(chunk, n, r)
-    return hashlib.pbkdf2_hmac("sha256", output, bytes(password), 1, dk_len)
+    return hashlib.pbkdf2_hmac("sha256", bytes(password), output, 1, dk_len)
